@@ -10,8 +10,9 @@ services:
       - { key: MONGO_URI, sync: false }
       - { key: JWT_SECRET, generateValue: true }
       - { key: CLIENT_URL, sync: false }        # your frontend's https URL
-      - { key: RPC_URL, sync: false }
+      - { key: CHAIN_RPC_URL, sync: false }
       - { key: PUBLIC_RPC_URL, sync: false }
-      - { key: PRIVATE_KEY, sync: false }
+      - { key: RELAYER_PRIVATE_KEY, sync: false }
       - { key: CONTRACT_ADDRESS, sync: false }
+      - { key: NETWORK, value: "amoy" }
       - { key: EXPLORER_TX_URL, value: "https://amoy.polygonscan.com/tx/" }

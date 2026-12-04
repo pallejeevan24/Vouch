@@ -28,15 +28,19 @@ async function main() {
 
   const info = { network: hre.network.name, chainId: Number(net.chainId), address, deployer: deployer.address, txHash: deployTx.hash, blockNumber: receipt.blockNumber, deployedAt: new Date().toISOString() };
   fs.mkdirSync(path.join(__dirname, "../deployments"), { recursive: true });
-  fs.writeFileSync(path.join(__dirname, `../deployments/${hre.network.name}.json`), JSON.stringify(info, null, 2));
-  // The backend reads this file to find the contract
+  const deploymentFile = path.join(__dirname, `../deployments/${hre.network.name}.json`);
+  fs.writeFileSync(deploymentFile, JSON.stringify(info, null, 2));
+  // The backend reads this file for local development fallback
   fs.writeFileSync(path.join(__dirname, "../../server/deployment.json"), JSON.stringify({ network: hre.network.name, address }, null, 2));
-  console.log("\nSaved contracts/deployments/" + hre.network.name + ".json and server/deployment.json");
-  if (explorer) {
-    console.log("\nAdd to server/.env:");
-    console.log(`  CONTRACT_ADDRESS=${address}`);
-    console.log(`  EXPLORER_TX_URL=${explorer}/tx/`);
-  }
+  console.log("\nSaved deployment files:");
+  console.log(`  ${deploymentFile}`);
+  console.log(`  ${path.join(__dirname, "../../server/deployment.json")}`);
+  console.log("\n=== COPY THESE VALUES ===");
+  console.log(`CONTRACT_ADDRESS=${address}`);
+  console.log(`NETWORK=${hre.network.name}`);
+  console.log(`CHAIN_RPC_URL=<your ${hre.network.name} RPC URL>`);
+  console.log(`RELAYER_PRIVATE_KEY=<deployer private key - do not commit>`);
+  if (explorer) console.log(`EXPLORER_TX_URL=${explorer}/tx/`);
 }
 
 main().catch((e) => { console.error(e.message); process.exit(1); });

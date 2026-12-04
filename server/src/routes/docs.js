@@ -24,12 +24,39 @@ function saveToGridFS(item) {
   });
 }
 
-// Notarize ONE item: hash -> snapshot metadata -> store file -> anchor hash on chain -> save record
+function confirmInBackground(docId, hash, txHash) {
+  setImmediate(async () => {
+    try {
+      const tx = await chain.confirmNotarize(hash, txHash);
+      await Document.findByIdAndUpdate(docId, {
+        status: "confirmed",
+        txHash: tx.txHash,
+        blockNumber: tx.blockNumber,
+        notarizedAt: new Date(tx.timestamp * 1000),
+        chainError: null,
+      });
+      console.log(`[notarize] confirmed doc=${docId} tx=${tx.txHash}`);
+    } catch (e) {
+      console.error(`[notarize] background confirmation failed doc=${docId} tx=${txHash}: ${e.message}`);
+      await Document.findByIdAndUpdate(docId, { status: "failed", chainError: e.message }).catch(() => {});
+    }
+  });
+}
+
+// Notarize ONE item: hash -> snapshot metadata -> store file -> send tx -> save pending -> confirm in background
 async function notarizeOne(item, userId, link = {}) {
   if (item.error) return { name: item.name, status: "error", error: item.error };
   let fileId;
   try {
     const hash = sha256Hex(item.buffer);
+    const existing = await Document.findOne({ hash }).select("_id status owner").lean();
+    if (existing) {
+      if (existing.status === "failed" && String(existing.owner) === String(userId)) {
+        await Document.deleteOne({ _id: existing._id });
+      } else {
+        return { name: item.name, status: "exists", hash, error: "This exact file is already notarized" };
+      }
+    }
     if ((await chain.lookup(hash)).exists)
       return { name: item.name, status: "exists", hash, error: "This exact file is already notarized" };
 
@@ -37,17 +64,19 @@ async function notarizeOne(item, userId, link = {}) {
     try { metadata = sanitizeForStorage(await analyseFile(item.buffer, item.name, { context: item.context })); } catch (_) { /* best effort */ }
 
     fileId = await saveToGridFS(item);
-    const tx = await chain.notarize(hash, privacy.uploaderRef(refSecret, userId, hash), link.previousHash);
+    const sent = await chain.sendNotarize(hash, privacy.uploaderRef(refSecret, userId, hash), link.previousHash);
     const doc = await Document.create({
       owner: userId, filename: item.name, mimeType: item.mimeType, size: item.buffer.length, hash, fileId,
-      txHash: tx.txHash, blockNumber: tx.blockNumber, notarizedAt: new Date(tx.timestamp * 1000),
+      status: "pending", txHash: sent.txHash,
       metadata, capture: item.context,
       share: { token: privacy.newShareToken(), level: "basic" },
       ...(link.previousHash ? { previousHash: link.previousHash, version: link.version } : {}),
     });
-    audit(link.previousHash ? "version" : "notarize", userId, { hash, txHash: tx.txHash, ...(link.previousHash ? { previousHash: link.previousHash } : {}) });
-    return { name: item.name, status: "ok", doc };
+    audit(link.previousHash ? "version" : "notarize", userId, { hash, txHash: sent.txHash, status: "pending", ...(link.previousHash ? { previousHash: link.previousHash } : {}) });
+    confirmInBackground(doc._id, hash, sent.txHash);
+    return { name: item.name, status: "pending", doc };
   } catch (e) {
+    console.error(`[notarize] failed file=${item.name}: ${e.message}`);
     if (fileId) getBucket().delete(fileId).catch(() => {}); // roll back orphaned file
     return { name: item.name, status: "error", error: e.message };
   }
@@ -61,7 +90,7 @@ router.post("/notarize", auth, upload.array("files", 10), async (req, res, next)
     if (!items.length) return res.status(400).json({ error: "Add at least one file, capture or link" });
     const results = [];
     for (const item of items) results.push(await notarizeOne(item, req.user.id));
-    res.status(results.some((r) => r.status === "ok") ? 201 : 200).json({ results });
+    res.status(results.some((r) => r.status === "ok" || r.status === "pending") ? 201 : 200).json({ results });
   } catch (e) { next(e); }
 });
 
@@ -73,13 +102,21 @@ router.post("/:id/version", auth, upload.array("files", 1), async (req, res, nex
     const items = await collectInputs(req);
     if (items.length !== 1) return res.status(400).json({ error: "Add exactly one file for the new version" });
     const result = await notarizeOne(items[0], req.user.id, { previousHash: prev.hash, version: (prev.version || 1) + 1 });
-    res.status(result.status === "ok" ? 201 : 200).json({ results: [result] });
+    res.status(result.status === "ok" || result.status === "pending" ? 201 : 200).json({ results: [result] });
   } catch (e) { next(e); }
 });
 
 router.get("/", auth, async (req, res, next) => {
   try {
     res.json(await Document.find({ owner: req.user.id }).sort({ createdAt: -1 }));
+  } catch (e) { next(e); }
+});
+
+router.get("/:id/status", auth, async (req, res, next) => {
+  try {
+    const doc = await Document.findOne({ _id: req.params.id, owner: req.user.id }).select("status txHash blockNumber notarizedAt chainError hash filename");
+    if (!doc) return res.status(404).json({ error: "Document not found" });
+    res.json(doc);
   } catch (e) { next(e); }
 });
 

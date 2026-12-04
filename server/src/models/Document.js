@@ -7,9 +7,11 @@ const docSchema = new mongoose.Schema(
     size: Number,
     hash: { type: String, required: true, unique: true }, // SHA-256 hex (lowercase)
     fileId: { type: mongoose.Schema.Types.ObjectId, required: true }, // GridFS id
+    status: { type: String, enum: ["pending", "confirmed", "failed"], default: "confirmed", index: true },
     txHash: String,
     blockNumber: Number,
-    notarizedAt: Date, // block timestamp
+    notarizedAt: Date, // block timestamp; set when confirmed
+    chainError: String, // populated when on-chain confirmation fails
     share: { // capability link for third-party viewers (see services/privacy.js)
       token: { type: String, index: { unique: true, sparse: true } },
       level: { type: String, enum: ["basic", "name", "technical"], default: "basic" },

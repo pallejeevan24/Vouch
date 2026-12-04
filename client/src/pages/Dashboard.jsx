@@ -8,8 +8,15 @@ import SharePanel from "../components/SharePanel.jsx";
 const short = (h) => (h ? `${h.slice(0, 10)}...${h.slice(-6)}` : "");
 const STATUS = {
   ok: ["ok-bg", "Notarized"],
+  pending: ["warn-bg", "Pending confirmation"],
   exists: ["warn-bg", "Already notarized"],
   error: ["bad-bg", "Failed"],
+};
+
+const DOC_STATUS = {
+  confirmed: ["ok-bg", "Confirmed"],
+  pending: ["warn-bg", "Pending"],
+  failed: ["bad-bg", "Failed"],
 };
 
 export default function Dashboard() {
@@ -25,6 +32,12 @@ export default function Dashboard() {
   const load = () => getJson("/docs").then(setDocs).catch((e) => setMsg({ type: "error", text: e.message }));
   useEffect(() => { load(); getJson("/config").then(setCfg).catch(() => {}); }, []);
 
+  useEffect(() => {
+    if (!docs.some((d) => d.status === "pending")) return undefined;
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, [docs]);
+
   const txLink = (tx) => cfg.explorerTxUrl
     ? <a href={cfg.explorerTxUrl + tx} target="_blank" rel="noreferrer"><code title={tx}>{short(tx)}</code></a>
     : <code title={tx}>{short(tx)}</code>;
@@ -35,16 +48,20 @@ export default function Dashboard() {
     try {
       const data = await postForm(`/docs/${id}/version`, buildForm([{ kind: "file", file, context: { source: "file" } }]));
       setResults(data.results);
+      const r = data.results[0];
+      if (r && (r.status === "ok" || r.status === "pending")) setMsg({ type: "ok", text: `New version submitted (${r.status})` });
+      if (r && r.status === "error") setMsg({ type: "error", text: r.error });
       load();
     } catch (e) { setMsg({ type: "error", text: e.message }); } finally { setBusy(false); }
   };
 
   const notarize = async () => {
+    if (!items.length) return;
     setBusy(true); setMsg(null); setResults(null);
     try {
       const data = await postForm("/docs/notarize", buildForm(items));
       setResults(data.results);
-      setItems([]);
+      if (data.results.some((r) => r.status === "ok" || r.status === "pending")) setItems([]);
       load();
     } catch (e) {
       setMsg({ type: "error", text: e.message });
@@ -76,6 +93,7 @@ export default function Dashboard() {
   };
 
   const totalVersions = docs.reduce((n, d) => n + (d.version || 1), 0);
+  const pendingCount = docs.filter((d) => d.status === "pending").length;
   const activeShares = docs.filter((d) => {
     const s = d.share || {};
     return s.token && !s.revoked && (!s.expiresAt || new Date(s.expiresAt) > new Date());
@@ -96,7 +114,7 @@ export default function Dashboard() {
         <div><strong>{docs.length}</strong><span>Documents notarized</span></div>
         <div><strong>{totalVersions}</strong><span>Total versions</span></div>
         <div><strong>{activeShares}</strong><span>Active share links</span></div>
-        <div><strong>{docs.length ? "On-chain" : "Ready"}</strong><span>Proof status</span></div>
+        <div><strong>{pendingCount ? `${pendingCount} pending` : docs.length ? "On-chain" : "Ready"}</strong><span>Proof status</span></div>
       </section>
 
       <section className="card">
@@ -140,17 +158,23 @@ export default function Dashboard() {
           <div className="scroll">
             <table>
               <thead>
-                <tr><th>File</th><th>Ver.</th><th>Via</th><th>SHA-256</th><th>Notarized (UTC)</th><th>Tx</th><th></th></tr>
+                <tr><th>File</th><th>Ver.</th><th>Via</th><th>SHA-256</th><th>Status</th><th>Notarized (UTC)</th><th>Tx</th><th></th></tr>
               </thead>
               <tbody>
-                {docs.map((d) => (
+                {docs.map((d) => {
+                  const ds = DOC_STATUS[d.status] || DOC_STATUS.confirmed;
+                  return (
                   <tr key={d._id}>
                     <td><b>{d.filename}</b></td>
                     <td>v{d.version || 1}</td>
                     <td>{d.capture && d.capture.source ? d.capture.source : "file"}{d.capture && d.capture.location ? " + location" : ""}</td>
                     <td><code title={d.hash}>{short(d.hash)}</code></td>
-                    <td>{new Date(d.notarizedAt).toUTCString().slice(5, 25)}</td>
-                    <td>{txLink(d.txHash)}</td>
+                    <td>
+                      <span className={`badge ${ds[0]}`}>{ds[1]}</span>
+                      {d.status === "failed" && d.chainError && <div className="error small">{d.chainError}</div>}
+                    </td>
+                    <td>{d.notarizedAt ? new Date(d.notarizedAt).toUTCString().slice(5, 25) : "—"}</td>
+                    <td>{d.txHash ? txLink(d.txHash) : "—"}</td>
                     <td>
                       <div className="actions">
                         <button className="btn small" onClick={() => openBlob(`/docs/${d._id}/certificate`)}>Certificate</button>
@@ -164,7 +188,8 @@ export default function Dashboard() {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
